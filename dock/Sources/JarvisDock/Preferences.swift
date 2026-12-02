@@ -396,7 +396,7 @@ private struct VaultSection: View {
 }
 
 /// Every key the Dock answers to, in one place: on screen they only show while the box has them.
-/// Keep in step with README "Using it".
+/// This is the full list; README "Using it" only summarises the main keys, so keep those in step.
 private struct KeysSection: View {
     /// Another app owns ⌥Space, so it can't open the box (DockModel.hotKeyRegistered).
     let hotKeyTaken: Bool
