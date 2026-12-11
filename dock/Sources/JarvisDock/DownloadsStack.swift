@@ -26,7 +26,7 @@ final class DownloadsStack {
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.becomesKeyOnlyIfNeeded = true
-        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        panel.collectionBehavior = .everyDesktop
         panel.onCancel = { [weak self] in self?.close() }
         panel.onKey = { [weak self] in self?.handle($0) }
         // Clicking anywhere else takes the keyboard back, in any app. Unlike watching for those
@@ -58,7 +58,8 @@ final class DownloadsStack {
         panel.setFrame(CGRect(origin: CGPoint(x: tile.midX - fan.origin.x, y: iconTop + 16 - fan.origin.y), size: size), display: false)
         panel.contentView = hosting
         panel.ignoresMouseEvents = false
-        panel.makeKeyAndOrderFront(nil)
+        panel.orderFrontOnActiveDesktop()
+        panel.makeKey()
         panel.displayIfNeeded()
         // Open only once the closed fan has been laid out at its real size. Otherwise the
         // window settling into place animates too, which shows on the first open after launch.

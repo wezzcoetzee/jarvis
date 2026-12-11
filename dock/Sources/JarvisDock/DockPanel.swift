@@ -16,6 +16,25 @@ final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
     override var needsPanelToBecomeKey: Bool { false }
 }
 
+extension NSWindow.CollectionBehavior {
+    /// On every desktop, full-screen apps' included, and left where it is when you switch.
+    static let everyDesktop: Self = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+}
+
+extension NSWindow {
+    /// Orders the window in on the desktop you're looking at. macOS can pin an `.everyDesktop`
+    /// window to just one desktop (seen with a full-screen app's), and ordering it out and in
+    /// again doesn't undo that, so the Dock came up where you couldn't see it until a relaunch.
+    /// Ordering it in as "move to active space" does. Every desktop comes back a turn later:
+    /// restoring it straight away undoes the move.
+    func orderFrontOnActiveDesktop() {
+        guard !isOnActiveSpace else { return orderFrontRegardless() }
+        collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
+        orderFrontRegardless()
+        DispatchQueue.main.async { [weak self] in self?.collectionBehavior = .everyDesktop }
+    }
+}
+
 /// Places the Dock and, like the macOS Dock, keeps it on one display at a time: pushing the
 /// pointer against the bottom edge of another display moves it there. With auto-hide on it
 /// slides in at the bottom edge and slides out when the pointer leaves.
@@ -57,7 +76,7 @@ final class DockPanelController {
         panel.becomesKeyOnlyIfNeeded = true
         // Without this AppKit never sends mouse-moved events to the panel while it isn't key.
         panel.acceptsMouseMovedEvents = true
-        panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        panel.collectionBehavior = .everyDesktop
 
         let hosting = FirstClickHostingView(rootView: DockView(model: model, shelf: shelf, openSettings: openSettings) { [weak self] in
             self?.openStack()
@@ -95,6 +114,13 @@ final class DockPanelController {
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.screensChanged() }
         }
+        // A Dock that's up follows you to another desktop, even one macOS pinned it away from.
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.shown else { return }
+                self.panel.orderFrontOnActiveDesktop()
+            }
+        }
         watchAttention()
         watchAutoHide()
     }
@@ -121,7 +147,8 @@ final class DockPanelController {
 
     private func focusPanel() {
         reveal()
-        panel.makeKeyAndOrderFront(nil)
+        panel.orderFrontOnActiveDesktop()
+        panel.makeKey()
     }
 
     private func yieldFocus() {
@@ -251,7 +278,7 @@ final class DockPanelController {
         hideTimer?.invalidate()
         guard !shown else { return }
         shown = true
-        panel.orderFrontRegardless()
+        panel.orderFrontOnActiveDesktop()
         slide()
     }
 
