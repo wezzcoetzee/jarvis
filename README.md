@@ -19,6 +19,10 @@ The point is to stop losing things: the "I need to speak to Sam about that" from
 <td width="50%"><img src="screenshots/10-saved.png" alt="A saved answer with the note it changed, Undo and Done"><br>Saved, with Undo</td>
 </tr>
 <tr>
+<td><img src="screenshots/11-found.png" alt="An answer listing three matching notes to open"><br>Finding notes by asking</td>
+<td><img src="screenshots/12-answer.png" alt="A short answer with the note it came from"><br>An answer, with its source</td>
+</tr>
+<tr>
 <td><img src="screenshots/18-meeting-prompt.png" alt="A meeting prompt with todos and decisions to approve"><br>A meeting prompt</td>
 <td><img src="screenshots/33-light.png" alt="The Dock and an answer in Light mode"><br>Light mode</td>
 </tr>
@@ -66,6 +70,8 @@ scripts/package.sh 0.1.0      # dist/Jarvis.app, the DMG and a zip
 Pushing a `v*` tag builds and attaches both to a GitHub release.
 
 On first launch Jarvis hides the macOS Dock (optional), adds itself to Login Items, and asks which vault and which recordings folder to use. macOS may ask for access to a cloud-synced vault, and for Automation the first time you ask from a browser. Jarvis never asks for Accessibility, Input Monitoring or Screen Recording.
+
+![First launch, asking which Obsidian vault to use](screenshots/28-first-run.png)
 
 ## Configure
 
