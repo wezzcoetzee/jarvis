@@ -49,12 +49,13 @@ enum Jarvis {
         process.arguments = Array(command.dropFirst()) + args
         let stop = Stop()
         if let timeout {
-            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { stop.stop(timedOut: true) }
+            stop.scheduleTimeout(timeout)
         }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 // The pipe reads block, so keep them off Swift's cooperative thread pool.
                 DispatchQueue.global().async {
+                    defer { stop.finish() }
                     continuation.resume(with: Result { try collect(process, stop: stop, input: input, onStep: onStep) })
                 }
             }
@@ -70,9 +71,19 @@ enum Jarvis {
     private final class Stop: @unchecked Sendable {
         private let lock = NSLock()
         private var process: Process?
+        private var timeoutWork: DispatchWorkItem?
         private var stopped = false
         private var stoppedForTimeout = false
         var timedOut: Bool { lock.withLock { stoppedForTimeout } }
+
+        func scheduleTimeout(_ timeout: TimeInterval) {
+            let work = DispatchWorkItem { [weak self] in self?.stop(timedOut: true) }
+            lock.withLock {
+                guard !stopped else { return }
+                timeoutWork = work
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: work)
+            }
+        }
 
         /// Starts the process, unless it was stopped first.
         func start(_ process: Process) throws -> Bool {
@@ -87,12 +98,22 @@ enum Jarvis {
         /// Only counts if it stops something: a timer that fires as a run ends isn't a timeout.
         func stop(timedOut: Bool = false) {
             lock.withLock {
+                timeoutWork?.cancel()
+                timeoutWork = nil
                 if let process {
                     guard process.isRunning else { return }
                     process.terminate()
                 }
                 stopped = true
                 stoppedForTimeout = stoppedForTimeout || timedOut
+            }
+        }
+
+        func finish() {
+            lock.withLock {
+                timeoutWork?.cancel()
+                timeoutWork = nil
+                process = nil
             }
         }
     }

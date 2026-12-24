@@ -37,13 +37,14 @@ final class DownloadsStack {
     }
 
     /// A click on the Downloads tile, whose frame is in screen points. `room` is the height
-    /// above it.
-    func toggle(tile: CGRect, room: CGFloat) {
+    /// above it. `cachedFiles` avoids a synchronous directory scan on the main thread when the
+    /// shelf already indexed Downloads off-thread.
+    func toggle(tile: CGRect, room: CGFloat, cachedFiles: [URL]? = nil) {
         // While open the tile is the close button, and its mouse-down has already closed the fan
         // (see the monitors), so the tap that follows mustn't open it again.
         guard !isShown, Date().timeIntervalSince(closedAt) > 0.3 else { return close() }
 
-        let files = AppShelf.newestDownloads()
+        let files = cachedFiles ?? AppShelf.newestDownloads()
         let fits = max(1, Int((room - Fan.row) / Fan.row) - 1)
         let shown = Array(files.prefix(fits))
         targets = shown.map(Optional.some) + [nil]
@@ -253,10 +254,26 @@ private struct FanRow: View {
         }
     }
 
+    /// Bounded cache for Quick Look thumbnails so repeated fan opens don't regenerate previews.
+    @MainActor private static let thumbnailCache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 40
+        return cache
+    }()
+
     /// A preview of the file's contents where Quick Look has one, as the macOS Dock shows.
     private func loadThumbnail() async {
         guard case .file(let url) = icon else { return }
+        let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970) ?? 0
+        let key = "\(url.path)#\(Int(mtime))" as NSString
+        if let cached = Self.thumbnailCache.object(forKey: key) {
+            thumbnail = cached
+            return
+        }
         let request = QLThumbnailGenerator.Request(fileAt: url, size: CGSize(width: 46, height: 46), scale: 2, representationTypes: .thumbnail)
-        thumbnail = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).nsImage
+        if let image = try? await QLThumbnailGenerator.shared.generateBestRepresentation(for: request).nsImage {
+            Self.thumbnailCache.setObject(image, forKey: key)
+            thumbnail = image
+        }
     }
 }

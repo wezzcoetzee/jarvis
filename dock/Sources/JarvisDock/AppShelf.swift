@@ -32,12 +32,23 @@ final class AppShelf {
     @ObservationIgnored private var config = AppShelf.loadConfig()
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     @ObservationIgnored private var pollTimer: Timer?
+    @ObservationIgnored private var pollingPaused = false
     @ObservationIgnored private var newestDownload: URL?
+    /// Sorted newest-first, refreshed off the main thread whenever Downloads changes so opening
+    /// the fan never blocks the UI on a large folder.
+    @ObservationIgnored private(set) var cachedDownloads: [URL]?
+    /// Downscaled app icons keyed by path, so multi-rep 1024×1024 bitmaps aren't retained or
+    /// re-fetched on every app launch/quit.
+    @ObservationIgnored private var iconCache: [String: NSImage] = [:]
     @ObservationIgnored private var downloadsWatcher: DispatchSourceFileSystemObject?
     @ObservationIgnored private var downloadsRefresh: Task<Void, Never>?
     @ObservationIgnored private let trash = try? FileManager.default.url(for: .trashDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
     /// Off for screenshots, so only the pinned apps show, never whatever happens to be running.
     @ObservationIgnored private let showsRunning: Bool
+
+    private static let emptyTrashIcon: NSImage = loadTrashIcon(full: false)
+    private static let fullTrashIcon: NSImage = loadTrashIcon(full: true)
+    private static let emptyIcon = NSImage()
 
     init(showsRunning: Bool = true) {
         self.showsRunning = showsRunning
@@ -48,20 +59,43 @@ final class AppShelf {
         refreshDownloads()
         refreshTrash()
         watchDownloads()
-        // Without Full Disk Access the Trash can't be watched, only checked, and a check is one
-        // stat call. Badges can't be watched either. Icons redraw only when something changed.
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.refreshTrash()
-                self?.refreshBadges()
-            }
-        }
+        startPolling()
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.refresh() }
             })
         }
+    }
+
+    /// Pauses Trash and badge polling while the Dock is auto-hidden off-screen, and refreshes
+    /// immediately on reveal so the Dock wakes with current badges.
+    func setPollingPaused(_ paused: Bool) {
+        guard paused != pollingPaused else { return }
+        pollingPaused = paused
+        if paused {
+            pollTimer?.invalidate()
+            pollTimer = nil
+        } else {
+            refreshTrash()
+            refreshBadges()
+            startPolling()
+        }
+    }
+
+    private func startPolling() {
+        guard !pollingPaused, pollTimer == nil else { return }
+        // Without Full Disk Access the Trash can't be watched, only checked, and a check is one
+        // stat call. Badges can't be watched either. Icons redraw only when something changed.
+        let timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refreshTrash()
+                self?.refreshBadges()
+            }
+        }
+        // Coalesce wakeups with other system timers to reduce idle CPU/power draw.
+        timer.tolerance = 0.5
+        pollTimer = timer
     }
 
     func isPinned(_ app: DockApp) -> Bool {
@@ -113,14 +147,16 @@ final class AppShelf {
         }
         let byID = Dictionary(running.compactMap { app in app.bundleIdentifier.map { ($0, app) } }) { first, _ in first }
 
-        func installed(_ id: String) -> DockApp? {
+        func installed(_ id: String, loadIcon: Bool) -> DockApp? {
             guard let url = byID[id]?.bundleURL ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else {
                 return nil
             }
             let name = url.deletingPathExtension().lastPathComponent
-            return DockApp(id: id, name: name, icon: NSWorkspace.shared.icon(forFile: url.path), url: url, running: byID[id])
+            let icon = loadIcon ? cachedIcon(forPath: url.path) : Self.emptyIcon
+            return DockApp(id: id, name: name, icon: icon, url: url, running: byID[id])
         }
-        hiddenApps = config.hidden.compactMap(installed)
+        // Hidden apps only show their names in the context menu, so skip loading their icons.
+        hiddenApps = config.hidden.compactMap { installed($0, loadIcon: false) }
         let others = running
             .filter { app in
                 guard showsRunning else { return false }
@@ -128,10 +164,16 @@ final class AppShelf {
                 return !config.pinned.contains(id) && !config.hidden.contains(id)
             }
             .map { app in
-                DockApp(
+                let icon: NSImage
+                if let path = app.bundleURL?.path {
+                    icon = cachedIcon(forPath: path)
+                } else {
+                    icon = app.icon.map(Self.downscaleIcon) ?? Self.emptyIcon
+                }
+                return DockApp(
                     id: app.bundleIdentifier ?? "\(app.processIdentifier)",
                     name: app.localizedName ?? "",
-                    icon: app.icon ?? NSImage(),
+                    icon: icon,
                     url: app.bundleURL,
                     running: app
                 )
@@ -139,7 +181,10 @@ final class AppShelf {
         // One tile per id: two copies of an app (`open -n`) share a bundle id, and a hand-edited
         // or macOS-seeded pin list can repeat one. ForEach and the badges are keyed by it.
         var ids = Set<String>()
-        apps = (config.pinned.compactMap(installed) + others).filter { ids.insert($0.id).inserted }
+        apps = (config.pinned.compactMap { installed($0, loadIcon: true) } + others).filter { ids.insert($0.id).inserted }
+        // Evict cached icons for quit, unpinned apps so memory doesn't grow over a long session.
+        let activePaths = Set(apps.compactMap { $0.url?.path })
+        iconCache = iconCache.filter { activePaths.contains($0.key) }
         refreshBadges()
     }
 
@@ -157,11 +202,6 @@ final class AppShelf {
     /// Newest first, by when each file landed in Downloads: the macOS Dock's default.
     nonisolated static func newestDownloads() -> [URL] {
         downloads().sorted { $0.added > $1.added }.map(\.url)
-    }
-
-    /// Just the newest, for the tile, without sorting a folder that may hold thousands of files.
-    nonisolated private static func newestDownload() -> URL? {
-        downloads().max { $0.added < $1.added }?.url
     }
 
     nonisolated private static func downloads() -> [(url: URL, added: Date)] {
@@ -193,8 +233,11 @@ final class AppShelf {
         downloadsRefresh?.cancel()
         downloadsRefresh = Task {
             guard (try? await Task.sleep(for: delay)) != nil else { return }
-            let newest = await Task.detached(priority: .utility) { AppShelf.newestDownload() }.value
-            guard !Task.isCancelled, places.isEmpty || newest != newestDownload else { return }
+            let sorted = await Task.detached(priority: .utility) { AppShelf.newestDownloads() }.value
+            guard !Task.isCancelled else { return }
+            cachedDownloads = sorted
+            let newest = sorted.first
+            guard places.isEmpty || newest != newestDownload else { return }
             newestDownload = newest
             buildPlaces()
         }
@@ -208,16 +251,40 @@ final class AppShelf {
     }
 
     private func buildPlaces() {
-        let downloadsIcon = NSWorkspace.shared.icon(forFile: (newestDownload ?? Self.downloadsFolder).path)
+        let downloadsIcon = Self.downscaleIcon(NSWorkspace.shared.icon(forFile: (newestDownload ?? Self.downloadsFolder).path))
         var places = [DockApp(id: "downloads", name: "Downloads", icon: downloadsIcon, url: Self.downloadsFolder)]
         if let trash {
-            // The same artwork the macOS Dock uses.
-            let full = trashFull == true
-            let artwork = "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/\(full ? "FullTrashIcon" : "TrashIcon").icns"
-            let icon = NSImage(contentsOfFile: artwork) ?? NSImage(named: full ? NSImage.trashFullName : NSImage.trashEmptyName) ?? NSImage()
+            let icon = trashFull == true ? Self.fullTrashIcon : Self.emptyTrashIcon
             places.append(DockApp(id: "trash", name: "Trash", icon: icon, url: trash))
         }
         self.places = places
+    }
+
+    private func cachedIcon(forPath path: String) -> NSImage {
+        if let cached = iconCache[path] { return cached }
+        let icon = Self.downscaleIcon(NSWorkspace.shared.icon(forFile: path))
+        iconCache[path] = icon
+        return icon
+    }
+
+    /// Renders a single Retina-sized (64pt / 128px) representation so the Dock doesn't retain
+    /// multi-resolution 1024×1024 icon bitmaps in RAM for every app.
+    private static func downscaleIcon(_ source: NSImage) -> NSImage {
+        let side: CGFloat = 64
+        let size = NSSize(width: side, height: side)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        NSGraphicsContext.current?.imageInterpolation = .high
+        source.draw(in: NSRect(origin: .zero, size: size), from: .zero, operation: .copy, fraction: 1)
+        image.unlockFocus()
+        return image
+    }
+
+    private static func loadTrashIcon(full: Bool) -> NSImage {
+        // The same artwork the macOS Dock uses, loaded once and downscaled.
+        let artwork = "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/\(full ? "FullTrashIcon" : "TrashIcon").icns"
+        let raw = NSImage(contentsOfFile: artwork) ?? NSImage(named: full ? NSImage.trashFullName : NSImage.trashEmptyName) ?? NSImage()
+        return downscaleIcon(raw)
     }
 
     /// Listing the Trash needs Full Disk Access, but its link count doesn't: on APFS a folder has
