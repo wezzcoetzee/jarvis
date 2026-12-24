@@ -42,10 +42,19 @@ extension NSWindow {
 final class DockPanelController {
     private let panel = DockPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     private let model: DockModel
+    private let shelf: AppShelf
     private let preferences: Preferences
     private var autohide: Bool { preferences.autoHide }
     private var size = CGSize.zero
-    private var shown = true
+    private var shown = true {
+        didSet {
+            if shown != oldValue { shelf.setPollingPaused(!shown) }
+        }
+    }
+    /// Cached display list + highest bottom edge, refreshed on `didChangeScreenParametersNotification`,
+    /// so global mouse-move events don't query `NSScreen.screens` at 120Hz+.
+    private var cachedScreens: [NSScreen] = NSScreen.screens
+    private var maxBottomEdge: CGFloat = NSScreen.screens.map(\.frame.minY).max() ?? 0
     private var screen: NSScreen {
         didSet { model.screenWidth = screen.frame.width }
     }
@@ -63,8 +72,9 @@ final class DockPanelController {
 
     init(model: DockModel, shelf: AppShelf, preferences: Preferences, openSettings: @escaping () -> Void) {
         self.model = model
+        self.shelf = shelf
         self.preferences = preferences
-        screen = Self.screen(at: NSEvent.mouseLocation) ?? NSScreen.main ?? NSScreen.screens[0]
+        screen = Self.screen(at: NSEvent.mouseLocation, in: cachedScreens) ?? NSScreen.main ?? cachedScreens[0]
         model.screenWidth = screen.frame.width
         panel.level = .statusBar
         panel.isOpaque = false
@@ -92,6 +102,7 @@ final class DockPanelController {
         }
         size = hosting.fittingSize
         shown = !autohide
+        shelf.setPollingPaused(!shown)
         panel.alphaValue = shown ? 1 : 0
         panel.setFrame(frame(shown: shown), display: true)
         passClicksThrough()
@@ -141,7 +152,7 @@ final class DockPanelController {
 
     /// ⌥Space. Opens on the display the pointer is on.
     func focus() {
-        if let here = Self.screen(at: NSEvent.mouseLocation), !Self.same(here, screen) { place(on: here) }
+        if let here = Self.screen(at: NSEvent.mouseLocation, in: cachedScreens), !Self.same(here, screen) { place(on: here) }
         model.hotKey()
     }
 
@@ -180,18 +191,23 @@ final class DockPanelController {
         CGRect(x: panel.frame.midX - size.width / 2, y: panel.frame.minY, width: size.width, height: size.height)
     }
 
-    private var pointerIsOver: Bool { shown && contentFrame.insetBy(dx: -6, dy: -6).contains(NSEvent.mouseLocation) }
+    private var pointerIsOver: Bool { isPointerOver(NSEvent.mouseLocation) }
+
+    private func isPointerOver(_ pointer: CGPoint) -> Bool {
+        shown && contentFrame.insetBy(dx: -6, dy: -6).contains(pointer)
+    }
 
     /// The panel is wider than the Dock, so the empty sides let clicks fall through to the
-    /// windows behind it.
-    private func passClicksThrough() {
-        panel.ignoresMouseEvents = !contentFrame.insetBy(dx: -6, dy: -6).contains(NSEvent.mouseLocation)
+    /// windows behind it. Guarded so unchanged values don't send WindowServer IPC on every move.
+    private func passClicksThrough(pointer: CGPoint = NSEvent.mouseLocation) {
+        let ignore = !isPointerOver(pointer)
+        if panel.ignoresMouseEvents != ignore { panel.ignoresMouseEvents = ignore }
     }
 
     /// The display under `point`. Bottom edges count as inside, top edges don't, so a pointer on
     /// the line between two stacked displays belongs to the upper one.
-    private static func screen(at point: CGPoint) -> NSScreen? {
-        NSScreen.screens.first { $0.frame.minX <= point.x && point.x < $0.frame.maxX && $0.frame.minY <= point.y && point.y < $0.frame.maxY }
+    private static func screen(at point: CGPoint, in screens: [NSScreen]) -> NSScreen? {
+        screens.first { $0.frame.minX <= point.x && point.x < $0.frame.maxX && $0.frame.minY <= point.y && point.y < $0.frame.maxY }
     }
 
     /// NSScreen objects are replaced when displays change, so compare by display ID.
@@ -201,9 +217,11 @@ final class DockPanelController {
     }
 
     private func screensChanged() {
-        if !NSScreen.screens.contains(where: { Self.same($0, screen) }) {
-            screen = Self.screen(at: NSEvent.mouseLocation) ?? NSScreen.main ?? NSScreen.screens[0]
-        } else if let current = NSScreen.screens.first(where: { Self.same($0, screen) }) {
+        cachedScreens = NSScreen.screens
+        maxBottomEdge = cachedScreens.map(\.frame.minY).max() ?? 0
+        if !cachedScreens.contains(where: { Self.same($0, screen) }) {
+            screen = Self.screen(at: NSEvent.mouseLocation, in: cachedScreens) ?? NSScreen.main ?? cachedScreens[0]
+        } else if let current = cachedScreens.first(where: { Self.same($0, screen) }) {
             screen = current
         }
         panel.setFrame(frame(shown: shown), display: true)
@@ -216,7 +234,7 @@ final class DockPanelController {
 
     private func openStack() {
         guard let tile = screenFrame(of: "downloads") else { return }
-        stack.toggle(tile: tile, room: screen.visibleFrame.maxY - tile.maxY)
+        stack.toggle(tile: tile, room: screen.visibleFrame.maxY - tile.maxY, cachedFiles: shelf.cachedDownloads)
     }
 
     /// Moves the Dock to another display, hidden, ready to come up from that display's edge.
@@ -232,18 +250,22 @@ final class DockPanelController {
 
     private func pointerMoved() {
         let pointer = NSEvent.mouseLocation
-        passClicksThrough()
-        if pointerIsOver { sticky = false }
+        let over = isPointerOver(pointer)
+        let ignore = !over
+        if panel.ignoresMouseEvents != ignore { panel.ignoresMouseEvents = ignore }
+        if over { sticky = false }
 
-        // Pushing against the bottom of any display brings the Dock up there.
-        if let edge = Self.screen(at: pointer), pointer.y <= edge.frame.minY + 1,
+        // Fast-path: only scan displays when the pointer is near a bottom edge.
+        if pointer.y <= maxBottomEdge + 1,
+           let edge = Self.screen(at: pointer, in: cachedScreens),
+           pointer.y <= edge.frame.minY + 1,
            abs(pointer.x - edge.frame.midX) <= size.width / 2 + 40 {
             if !Self.same(edge, screen) { place(on: edge) }
             reveal()
             return
         }
         guard autohide else { return }
-        if shown, !pointerIsOver, !sticky, !holding {
+        if shown, !over, !sticky, !holding {
             scheduleHide()
         } else {
             hideTimer?.invalidate()
@@ -368,7 +390,7 @@ final class DockPanelController {
         // Hidden is just below the display's edge, unless another display is arranged below
         // this one: there the Dock would show up on it, so it only dips and fades out.
         let below = up.offsetBy(dx: 0, dy: screen.frame.minY - up.maxY - 2)
-        let blocked = NSScreen.screens.contains { !Self.same($0, screen) && $0.frame.intersects(below) }
+        let blocked = cachedScreens.contains { !Self.same($0, screen) && $0.frame.intersects(below) }
         return blocked ? up.offsetBy(dx: 0, dy: -16) : below
     }
 }

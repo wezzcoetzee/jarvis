@@ -24,18 +24,35 @@ export async function search(query: string): Promise<Hit[]> {
   if (terms.length === 0) return [];
 
   const scored: (Hit & { score: number })[] = [];
+  const needBody: { path: string; title: string; name: string; nameMatches: number }[] = [];
   // Glob skips dot folders (.obsidian, .claude) by default.
   for await (const path of new Bun.Glob("**/*.md").scan({ cwd: paths.vault })) {
     if (EXCLUDED.some((prefix) => fold(path).startsWith(prefix))) continue;
     const title = basename(path, ".md");
     const name = title.toLowerCase();
-    // Sync can move or lock a note mid-scan; one bad note shouldn't sink the search.
-    const text = (await readIfLocal(join(paths.vault, path)).catch(() => null)) ?? "";
-    const lower = text.toLowerCase();
-    if (!terms.every((t) => name.includes(t) || lower.includes(t))) continue;
+    const nameMatches = terms.filter((t) => name.includes(t)).length;
+    if (nameMatches === terms.length) {
+      // Filename already matches every term; skip reading the file body from disk.
+      scored.push({ path, title, score: terms.length * 3 });
+      continue;
+    }
+    needBody.push({ path, title, name, nameMatches });
+  }
 
-    const score = terms.reduce((sum, t) => sum + (name.includes(t) ? 3 : 1), 0);
-    scored.push({ path, title, score });
+  // Read remaining candidates with bounded concurrency to stay fast without spiking memory.
+  const CONCURRENCY = 16;
+  for (let i = 0; i < needBody.length; i += CONCURRENCY) {
+    const batch = needBody.slice(i, i + CONCURRENCY);
+    await Promise.all(
+      batch.map(async ({ path, title, name, nameMatches }) => {
+        // Sync can move or lock a note mid-scan; one bad note shouldn't sink the search.
+        const text = (await readIfLocal(join(paths.vault, path)).catch(() => null)) ?? "";
+        if (!text) return;
+        const lower = text.toLowerCase();
+        if (!terms.every((t) => name.includes(t) || lower.includes(t))) return;
+        scored.push({ path, title, score: nameMatches * 3 + (terms.length - nameMatches) });
+      }),
+    );
   }
 
   return scored

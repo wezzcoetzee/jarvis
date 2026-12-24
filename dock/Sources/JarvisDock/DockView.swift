@@ -153,6 +153,18 @@ private struct Glass: NSViewRepresentable {
         image.resizingMode = .stretch
         return image
     }
+
+    /// Cached rounded-rect masks by corner radius, so `glass(_:)` never redraws an offscreen
+    /// bitmap on every SwiftUI body evaluation.
+    @MainActor private static var roundedMasks: [CGFloat: NSImage] = [:]
+
+    @MainActor static func roundedMask(radius: CGFloat) -> NSImage {
+        if let cached = roundedMasks[radius] { return cached }
+        let caps = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
+        let image = mask(RoundedRectangle(cornerRadius: radius), caps: caps)
+        roundedMasks[radius] = image
+        return image
+    }
 }
 
 /// One width, corner radius and inset for everything that rises above the bar.
@@ -213,8 +225,7 @@ private struct BubbleShape: Shape {
 
 private extension View {
     func glass(_ radius: CGFloat) -> some View {
-        let caps = NSEdgeInsets(top: radius, left: radius, bottom: radius, right: radius)
-        return background(Glass(mask: Glass.mask(RoundedRectangle(cornerRadius: radius), caps: caps)))
+        background(Glass(mask: Glass.roundedMask(radius: radius)))
             .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Color.rim))
             .glassShadow(RoundedRectangle(cornerRadius: radius), radius: 10, y: 5)
     }

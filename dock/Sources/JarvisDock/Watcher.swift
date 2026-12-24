@@ -38,8 +38,12 @@ final class Watcher {
         guard process == nil, relaunch == nil else { return }
         stopping = false
         // Once a minute is plenty to notice a five-minute stall; it draws nothing.
-        stallCheck = stallCheck ?? Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.checkStall() }
+        if stallCheck == nil {
+            let timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.checkStall() }
+            }
+            timer.tolerance = 10
+            stallCheck = timer
         }
         launch()
     }

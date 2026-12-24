@@ -1,16 +1,9 @@
 import { basename, join } from "node:path";
 import pkg from "../package.json";
-import { ask } from "./ask";
-import { hook } from "./backup-hook";
-import { explain } from "./errors";
 import { meetingsOff, paths, settings } from "./config";
-import { extract } from "./extract";
+import { explain } from "./errors";
 import { isFolder, readText } from "./files";
-import { draftSettled, findRecording, listRecordings, queueUndrafted } from "./meetings";
-import { type Capture, draft, parseDraft } from "./review";
-import { NO_RUN, commitRun, describeUndo, formatRuns, lastRun, recentRuns, undo } from "./runs";
-import { search } from "./search";
-import { NOT_A_FOLDER, chooseMeetings, chooseVault, meetingFolders, setupStatus, turnMeetingsOff } from "./setup";
+import type { Capture } from "./review";
 import { enqueue, heartbeat, loadFailures, loadSeen, loadSeenFolder, logEvent, readPending, removePending, saveSeen, saveSeenFolder } from "./state";
 import { describeAsk, describeCapture, describeQueued, describeSave, describeSkip, print } from "./terminal";
 import { stripListMarker } from "./text";
@@ -27,6 +20,7 @@ type Meeting = { noteName: string; meetingDate: string; title: string };
 
 /** Writes a meeting's todos and decisions as one undoable run (`run` is there only if something was written). */
 async function save(capture: Capture, { noteName, meetingDate, title }: Meeting) {
+  const { commitRun } = await import("./runs");
   return commitRun([
     await planTodos(capture.todos, { today: localDate(), link: `[[${noteName}|${title}]]` }),
     await planDecisions(capture.decisions, meetingDate, noteName),
@@ -38,6 +32,11 @@ async function save(capture: Capture, { noteName, meetingDate, title }: Meeting)
  * folder. By default it waits in the Dock's queue (replacing a prompt already there for it).
  */
 async function handle(recording: string, mode: "queue" | "dry-run" | "yes"): Promise<void> {
+  const [{ findRecording }, { extract }, { draft, parseDraft }] = await Promise.all([
+    import("./meetings"),
+    import("./extract"),
+    import("./review"),
+  ]);
   const file = await findRecording(recording);
   const noteName = basename(file, ".md");
   const meetingDate = noteName.slice(0, 10);
@@ -79,6 +78,7 @@ async function resolve(noteName: string, skip: boolean): Promise<void> {
     await logEvent({ type: "skipped", note: noteName });
     if (process.stdout.isTTY) console.log(describeSkip(noteName));
   } else {
+    const { draft, parseDraft } = await import("./review");
     const capture = parseDraft(await Bun.stdin.text());
     const { written, run } = await save(capture, { ...pending, title: pending.proposal.title });
     const edited = JSON.stringify(capture) !== JSON.stringify(parseDraft(draft(pending.proposal)));
@@ -89,6 +89,7 @@ async function resolve(noteName: string, skip: boolean): Promise<void> {
 }
 
 async function watch(): Promise<void> {
+  const { draftSettled, listRecordings, queueUndrafted } = await import("./meetings");
   let seen = await loadSeen();
   // Which folder `seen` belongs to. State from before this was recorded belongs to the current one.
   let seenFolder = (await loadSeenFolder()) ?? (seen ? paths.meetings : null);
@@ -141,6 +142,8 @@ async function watch(): Promise<void> {
           // A draft can take a while; it's work, not a stall.
           await heartbeat();
           await handle(join(paths.meetings, name), "queue");
+          // Release peak transcript/response memory before returning to the idle poll loop.
+          Bun.gc(true);
         },
         async (name) => {
           // Still queued, with nothing proposed, so the Dock can offer to add it by hand.
@@ -161,6 +164,7 @@ async function capture(text: string, inboxOnly: boolean): Promise<void> {
   const line = stripListMarker(text.replace(/\s+/g, " ").trim());
   // A bare "-" or "[ ]" is no todo once its marker is gone.
   if (!line) throw new Error("capture needs some text", { cause: `Usage: ${lookup("capture").usage}` });
+  const { commitRun } = await import("./runs");
   const { written, run } = await commitRun([await planTodos([line], { today: localDate(), inboxOnly })]);
   const savedTo = written[0] ?? null;
   await logEvent({ type: "captured", text: line, savedTo, run });
@@ -170,6 +174,7 @@ async function capture(text: string, inboxOnly: boolean): Promise<void> {
 /** For people at a terminal, not the Dock: a header, then one run per line, newest first. */
 async function printRuns(): Promise<void> {
   await requireVault();
+  const { formatRuns, recentRuns } = await import("./runs");
   const runs = await recentRuns();
   console.log(runs.length === 0 ? "No runs to undo." : formatRuns(runs));
 }
@@ -326,14 +331,17 @@ async function run(): Promise<void> {
       return handle(positional, flag("--dry-run") ? "dry-run" : flag("--yes") ? "yes" : "queue");
     case "capture":
       return capture(positional, flag("--inbox"));
-    case "search":
+    case "search": {
       await requireVault();
+      const { search } = await import("./search");
       console.log(JSON.stringify(await search(positional)));
       return;
+    }
     case "resolve":
       return resolve(positional, flag("--skip"));
     case "ask": {
       const app = flagValue("--app=");
+      const { ask } = await import("./ask");
       // Progress goes to stderr as `step: ...` lines, which the Dock reads as they arrive.
       const result = await ask(positional, app, (step) => console.error(`step: ${step}`));
       await logEvent({ type: "asked", text: positional, app, result });
@@ -341,6 +349,7 @@ async function run(): Promise<void> {
       return;
     }
     case "setup": {
+      const { NOT_A_FOLDER, chooseMeetings, chooseVault, meetingFolders, setupStatus, turnMeetingsOff } = await import("./setup");
       // `--vault=` names the vault just chosen, which config.json may not reach (JARVIS_VAULT wins).
       const vault = flagValue("--vault=");
       if (vault !== undefined && !(await isFolder(vault))) throw new Error(`${vault} isn't a folder`, { cause: NOT_A_FOLDER });
@@ -352,10 +361,13 @@ async function run(): Promise<void> {
       }
       return;
     }
-    case "hook":
+    case "hook": {
+      const { hook } = await import("./backup-hook");
       return hook();
+    }
     case "undo": {
       await requireVault();
+      const { NO_RUN, describeUndo, lastRun, undo } = await import("./runs");
       const before = flagValue("--before=");
       const by = before === undefined ? undefined : Date.parse(before);
       if (by !== undefined && Number.isNaN(by)) throw new Error(`Not a time: ${before}`, { cause: "Give an ISO time, like 2026-11-28T09:30:00Z." });

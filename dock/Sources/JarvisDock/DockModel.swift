@@ -1062,6 +1062,11 @@ final class DockModel {
         pending = loaded
         if reviewOpen, reviewing != nil, reviewing?.id != shown { promptFocus += 1 }
         for prompt in loaded where drafts[prompt.id] == nil { drafts[prompt.id] = DraftLine.lines(for: prompt) }
+        // Drop drafts for prompts that were resolved or removed outside the Dock.
+        var keep = Set(loaded.map(\.id))
+        keep.formUnion(resolving)
+        if let skipped = skipping?.id { keep.insert(skipped) }
+        drafts = drafts.filter { keep.contains($0.key) }
         if reviewOpen, pending.isEmpty { closeReview() }
         if !arrived.isEmpty {
             attention += 1
