@@ -2,8 +2,6 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches: [main]
 
 # The shared macos-ci.yml only knows SwiftPM and XcodeGen apps at the repo
 # root. Jarvis is a Bun CLI plus a Swift Dock in dock/, so it runs its own
