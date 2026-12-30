@@ -1,6 +1,6 @@
 # Jarvis
 
-Read README.md first. Its "Safety" section lists hard constraints:
+Read README.md first, and [ARCHITECTURE.md](ARCHITECTURE.md) before changing how the parts fit together. The README's "Safety" section lists hard constraints:
 
 - Never make Jarvis watch a path it writes to.
 - Raw activity goes in `~/.local/share/jarvis/`, never the vault.
