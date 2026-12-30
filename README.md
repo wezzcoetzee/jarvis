@@ -127,7 +127,7 @@ In a meeting prompt: ⏎ next line, ⌥⏎ include or leave out, ⌘⏎ save, �
 `jarvis ask` lets an AI edit your notes, so it's fenced in:
 
 - **Only Markdown notes in the vault.** Claude gets Read, Glob, Grep, Edit, Write and Skill. No Bash, because shell edits would get around the checks below.
-- **A hook checks every file access.** `jarvis hook` runs before each tool call and fails closed. It resolves `~`, `..`, symlinks, case and Unicode form, then keeps reads inside the vault and out of `private` folders, and only allows edits to `.md` notes outside dot-folders, `CLAUDE.md`, `AGENTS.md` and recordings.
+- **A hook checks every file access.** `jarvis hook` runs before each tool call and fails closed. It resolves `~`, `..`, symlinks, case and Unicode form, then keeps reads inside the vault (plus any configured `plugins` folders) and out of `private` folders, and only allows edits to `.md` notes outside dot-folders, `CLAUDE.md`, `AGENTS.md` and recordings.
 - **Deny rules as well.** Claude Code permission rules deny the same private folders, and filter them out of vault-wide searches the hook can't see.
 - **Every run can be undone.** The hook backs up each note before Claude's first edit. `jarvis undo` puts them back for up to a week, leaving alone notes edited since.
 - **Untrusted context stays data.** The browser tab title is sanitised and labelled as web content, never an instruction.
@@ -155,7 +155,7 @@ bun src/main.ts resolve [--skip] -- "<note name>"        # save (draft on stdin)
 bun src/main.ts setup [--meetings] [-- "<folder>"]       # first-run state, or choose a folder
 ```
 
-Commands print plain sentences on a terminal and JSON when piped. Failures print `error:` and `detail:` lines on stderr and exit 1 (2 for a bad config).
+`capture`, `ask`, `undo` and a `resolve` that saves print plain sentences on a terminal and JSON when piped; `search` and `setup` always print JSON, and `runs` always a table. Failures print `error:` and `detail:` lines on stderr and exit 1 (2 for a bad config).
 
 `JARVIS_VAULT`, `JARVIS_STATE`, `JARVIS_CONFIG` and `JARVIS_OBSIDIAN` override where things live, for the CLI and the Dock. Use them to test against a copy of your vault.
 

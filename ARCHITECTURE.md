@@ -97,7 +97,7 @@ stateDiagram-v2
 
 | Contract | Breaks if changed on one side |
 |---|---|
-| JSON on stdout when piped, decoded by structs in [`Jarvis.swift`](dock/Sources/JarvisDock/Jarvis.swift) | The Dock can't read the result |
+| JSON on stdout when piped, decoded by structs in [`Jarvis.swift`](dock/Sources/JarvisDock/Jarvis.swift) and [`DockModel.swift`](dock/Sources/JarvisDock/DockModel.swift) | The Dock can't read the result |
 | `step: ` lines on stderr | No progress while Claude works |
 | `error: ` and `detail: ` lines on stderr, non-zero exit | Failures show as a generic message |
 | Draft line format on `resolve`'s stdin ([`src/review.ts`](src/review.ts)) | Todos and decisions are filed wrongly or dropped |
@@ -105,11 +105,11 @@ stateDiagram-v2
 | `watch-heartbeat` touched by the watcher | A working watcher is reported as stuck |
 | `JARVIS_*` overrides and `vault` in `config.json`, read by both | The two look in different places |
 
-**Writes are not locked in the CLI.** Notes are edited by read, modify, rename. The Dock runs its own vault writes one at a time and holds them until no ask is running. A command typed in a terminal during an ask gets no such protection and can overwrite Claude's edit.
+**Writes are not locked in the CLI.** Notes are edited by read, modify, rename. The Dock runs its own vault writes one at a time and holds them until no ask is running. Asks themselves can overlap, which is why `undo` also leaves alone a note that a later run changed. A command typed in a terminal during an ask gets no such protection and can overwrite Claude's edit.
 
 **The hook must fail closed.** Claude Code only blocks a tool call on exit 2. So the hook command ends in `|| exit 2`, a bad `config.json` exits 2, and the hook's own 20 s deadline stays well inside the 60 s hook timeout, because a timed-out hook lets the call through. Private folders are also denied by permission rules, which are what filter vault-wide searches; keep both.
 
-**Adding a tool to `ask`** means checking it in the hook. Bash is left out because shell edits would skip the backup and the checks.
+**Adding a tool to `ask`** means checking it in the hook, and naming a file tool in the hook's matcher in [`src/ask.ts`](src/ask.ts), or the hook never sees it. Bash is left out because shell edits would skip the backup and the checks.
 
 **Undo lasts a week.** Older runs, which hold full copies of notes, are deleted when the next run starts.
 
